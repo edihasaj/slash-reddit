@@ -1,0 +1,12 @@
+{
+  "name": "slash-reddit",
+  "version": "0.1.0",
+  "description": "Edi's local Reddit CLI — comment, reply, submit, and read from the command line.",
+  "type": "module",
+  "bin": {
+    "slash-reddit": "cli.mjs",
+    "sr": "cli.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}
