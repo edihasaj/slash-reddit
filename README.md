@@ -61,6 +61,15 @@ slash-reddit comment https://www.reddit.com/r/SaaS/comments/abc123/title/def456/
 slash-reddit comment t3_abc123 --file reply.md --json
 ```
 
+## Search
+```bash
+slash-reddit search "looking for a crm" --subreddit SaaS --count 10 --json
+slash-reddit search "agent runtime" --count 25 --json
+```
+
+Search uses the same browser-cookie or OAuth auth as posting and returns fresh
+Reddit listing items as JSON for local tools such as slash-bridge.
+
 ## Submit a post
 ```bash
 slash-reddit submit SideProject --title "I built X" --text "Long story…"
@@ -72,6 +81,7 @@ slash-reddit submit webdev --title "Cool tool" --url https://example.com
 | --- | --- |
 | `comment <target> [text]` | Comment on a post or reply to a comment |
 | `submit <subreddit> --title …` | Create a self (`--text`) or link (`--url`) post |
+| `search <query> [--subreddit …]` | Search fresh Reddit posts |
 | `read <target>` | Show a post's title/body |
 | `whoami` | Show the logged-in account |
 | `check` | Verify credentials / login |

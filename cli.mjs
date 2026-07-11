@@ -15,6 +15,7 @@ Usage:
   slash-reddit comment <target> <text>    Comment on a post or reply to a comment
   slash-reddit comment <target> --file f  Read the body from a file
   slash-reddit submit <subreddit> --title <t> [--text <body> | --url <link>]
+  slash-reddit search <query> [--subreddit r] [--count n]
   slash-reddit read <target>              Show a post (title + body)
   slash-reddit whoami                     Show the logged-in account
   slash-reddit check                      Verify credentials / login
@@ -31,6 +32,10 @@ Options:
   --title <t>               Title (submit)
   --text <s>                Self-post body (submit)
   --url <u>                 Link URL (submit)
+  --count <n>               Result count (search)
+  --subreddit <name>        Restrict search to subreddit
+  --sort <new|relevance>    Search sort (default: new)
+  --time <day|week|month>   Search time window (default: week)
   --cookie <header>         Reddit Cookie header
   --reddit-session <value>  reddit_session cookie value
   --cookie-source <name>    safari | chrome | edge | firefox (repeatable)
@@ -42,6 +47,7 @@ Options:
 Examples:
   slash-reddit comment https://www.reddit.com/r/SaaS/comments/abc123/title/ "Nice, have you tried…"
   slash-reddit submit SideProject --title "I built X" --text "Long story…"
+  slash-reddit search "looking for a crm" --subreddit SaaS --count 10 --json
 `;
 
 function parseArgs(argv) {
@@ -240,6 +246,51 @@ async function redditApi(auth, method, path, form) {
   return cookieApi(auth, method, path, form);
 }
 
+async function redditSearch(auth, { query, subreddit = "", count = 25, sort = "new", time = "week" }) {
+  const params = new URLSearchParams({
+    q: query,
+    sort,
+    t: time,
+    limit: String(Math.min(Math.max(Number(count) || 25, 1), 100)),
+    restrict_sr: subreddit ? "1" : "0",
+  });
+  const sr = subreddit ? `/r/${encodeURIComponent(subreddit.replace(/^r\//, ""))}` : "";
+  const path = `${sr}/search`;
+  const url = auth.kind === "oauth"
+    ? `https://oauth.reddit.com${path}?${params}`
+    : `https://www.reddit.com${path}.json?${params}`;
+  const headers = auth.kind === "oauth"
+    ? { authorization: `Bearer ${auth.token}`, "user-agent": auth.ua }
+    : {
+        accept: "application/json",
+        cookie: auth.cookieHeader,
+        "user-agent": auth.ua,
+        referer: "https://www.reddit.com/",
+      };
+  const res = await fetch(url, { headers });
+  const text = await res.text();
+  let j; try { j = JSON.parse(text); } catch { j = undefined; }
+  if (!res.ok) throw new Error(`${res.status}: ${(j && (j.message || j.error)) || text.slice(0, 200)}`);
+  const children = j?.data?.children || [];
+  return children.map((child) => {
+    const d = child?.data || {};
+    const permalink = d.permalink ? `https://www.reddit.com${d.permalink}` : "";
+    return {
+      id: d.id || "",
+      fullname: d.name || (d.id ? `t3_${d.id}` : ""),
+      subreddit: d.subreddit || subreddit || "",
+      title: d.title || "",
+      body: d.selftext || "",
+      author: d.author || "",
+      score: d.score || 0,
+      num_comments: d.num_comments || 0,
+      created_utc: d.created_utc || null,
+      url: d.url_overridden_by_dest || d.url || permalink,
+      permalink,
+    };
+  }).filter((item) => item.id);
+}
+
 function accountName(me) {
   return me?.name || me?.data?.name || me?.subreddit?.display_name || "";
 }
@@ -315,6 +366,20 @@ async function main() {
       if (errs.length) throw new Error(String(errs[0]));
       const url = r?.json?.data?.url || "";
       return done(parsed, { success: true, message: "post submitted", url });
+    }
+
+    if (cmd === "search") {
+      const query = parsed._.slice(1).join(" ").trim();
+      if (!query) throw new Error("usage: slash-reddit search <query> [--subreddit r] [--count n]");
+      const auth = await resolveAuth(c);
+      const items = await redditSearch(auth, {
+        query,
+        subreddit: parsed.flags.subreddit || parsed.flags.sr || "",
+        count: parsed.flags.count || parsed.flags.limit || 25,
+        sort: parsed.flags.sort || "new",
+        time: parsed.flags.time || parsed.flags.t || "week",
+      });
+      return done(parsed, { success: true, message: `${items.length} results`, items, total: items.length });
     }
 
     if (cmd === "read") {
