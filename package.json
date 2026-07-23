@@ -1,6 +1,6 @@
 {
   "name": "slash-reddit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Edi's local Reddit CLI — comment, reply, submit, and read from the command line.",
   "type": "module",
   "bin": {
