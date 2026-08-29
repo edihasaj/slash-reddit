@@ -1,6 +1,6 @@
 {
   "name": "slash-reddit",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Edi's local Reddit CLI — comment, reply, submit, and read from the command line.",
   "type": "module",
   "bin": {
@@ -10,9 +10,8 @@
   "scripts": {
     "test": "node --test test/*.test.mjs"
   },
-  "engines": { "node": ">=22" },
-  "dependencies": {
-    "sweet-cookie-local": "file:../slash-x/vendor/sweet-cookie"
+  "engines": {
+    "node": ">=22"
   },
   "license": "MIT"
 }

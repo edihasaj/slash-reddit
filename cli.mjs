@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// slash-reddit — Edi's local Reddit CLI. Comment / reply / submit / read.
-// Uses Reddit script-app OAuth by default. Browser cookies require an explicit
-// interactive opt-in and must never be used by schedulers or bridge services.
+// slash-reddit — Edi's approved-OAuth Reddit CLI.
 
-import { getCookies } from "sweet-cookie-local";
-
-const REDDIT_URL = "https://www.reddit.com/";
-const REDDIT_ORIGINS = ["https://www.reddit.com/", "https://old.reddit.com/"];
-const REDDIT_COOKIE_NAMES = ["reddit_session", "token_v2", "csrf_token", "loid", "edgebucket"];
-const DEFAULT_COOKIE_TIMEOUT_MS = 30_000;
+import {
+  getCachedSearch,
+  getCachedToken,
+  observeResponse,
+  reserveRequest,
+  safetyConfig,
+  safetySnapshot,
+  setCachedSearch,
+  setCachedToken,
+  tokenKey,
+} from "./safety.mjs";
+import packageJson from "./package.json" with { type: "json" };
 
 const HELP = `slash-reddit — comment on and post to Reddit from the command line
 
@@ -20,13 +24,14 @@ Usage:
   slash-reddit read <target>              Show a post (title + body)
   slash-reddit whoami                     Show the logged-in account
   slash-reddit check                      Verify credentials / login
+  slash-reddit safety                     Show local quota/circuit status (offline)
 
 <target> can be a Reddit URL, a t3_<id> (post) / t1_<id> (comment), or a bare
 post id. Comment URLs reply to that comment; post URLs comment on the post.
 
 Auth:
-  Default: Reddit "script" app with REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD
-  Manual only: browser cookies with --allow-cookie-auth
+  Approved OAuth only. Requires REDDIT_API_APPROVED=1 plus
+  REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD and REDDIT_USER_AGENT.
 
 Options:
   --file <path>             Read body text from a file
@@ -37,35 +42,32 @@ Options:
   --subreddit <name>        Restrict search to subreddit
   --sort <new|relevance>    Search sort (default: new)
   --time <day|week|month>   Search time window (default: week)
-  --cookie <header>         Reddit Cookie header
-  --reddit-session <value>  reddit_session cookie value
-  --cookie-source <name>    safari | chrome | edge | firefox (repeatable)
-  --chrome-profile <name>   Chrome profile name/path
-  --edge-profile <name>     Edge profile name/path
-  --firefox-profile <name>  Firefox profile name/path
-  --allow-cookie-auth       Explicitly allow one manual browser-cookie command
+  --confirm                 Required for every comment or submission
+  -h, --help                Show help
+  --version                 Print version
   --json                    Machine-readable JSON output
 
 Examples:
-  slash-reddit comment https://www.reddit.com/r/SaaS/comments/abc123/title/ "Nice, have you tried…"
-  slash-reddit submit SideProject --title "I built X" --text "Long story…"
+  slash-reddit comment <url> "Helpful reply" --confirm
+  slash-reddit submit SideProject --title "I built X" --text "Long story…" --confirm
   slash-reddit search "looking for a crm" --subreddit SaaS --count 10 --json
+  slash-reddit safety --json
 `;
 
 function parseArgs(argv) {
   const out = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === "-h") {
+      out.flags.help = true;
+      continue;
+    }
     if (a.startsWith("--")) {
       const key = a.slice(2);
-      if (key === "json" || key === "help" || key === "allow-cookie-auth") {
+      if (["json", "help", "version", "confirm"].includes(key)) {
         out.flags[key] = true;
       }
-      else if (key === "cookie-source") {
-        const value = argv[++i];
-        if (!out.flags[key]) out.flags[key] = [];
-        out.flags[key].push(value);
-      } else out.flags[key] = argv[++i];
+      else out.flags[key] = argv[++i];
     } else out._.push(a);
   }
   return out;
@@ -77,21 +79,15 @@ function env(name) {
 }
 
 function cfg(flags) {
-  const username = flags.username || env("REDDIT_USERNAME");
+  const username = env("REDDIT_USERNAME");
   return {
-    clientId: flags["client-id"] || env("REDDIT_CLIENT_ID"),
-    clientSecret: flags["client-secret"] || env("REDDIT_CLIENT_SECRET"),
+    approved: ["1", "true", "yes"].includes(env("REDDIT_API_APPROVED").toLowerCase()),
+    clientId: env("REDDIT_CLIENT_ID"),
+    clientSecret: env("REDDIT_CLIENT_SECRET"),
     username,
-    password: flags.password || env("REDDIT_PASSWORD"),
-    ua: env("REDDIT_USER_AGENT") || `slash-reddit/0.1 by u_${username || "anon"}`,
-    cookie: flags.cookie || env("REDDIT_COOKIE_HEADER") || env("REDDIT_COOKIE"),
-    redditSession: flags["reddit-session"] || env("REDDIT_SESSION") || env("REDDIT_REDDIT_SESSION"),
-    cookieSource: flags["cookie-source"],
-    chromeProfile: flags["chrome-profile"] || env("REDDIT_CHROME_PROFILE"),
-    edgeProfile: flags["edge-profile"] || env("REDDIT_EDGE_PROFILE"),
-    firefoxProfile: flags["firefox-profile"] || env("REDDIT_FIREFOX_PROFILE"),
-    allowCookieAuth: flags["allow-cookie-auth"] === true,
-    cookieTimeoutMs: Number(flags["cookie-timeout-ms"] || env("REDDIT_COOKIE_TIMEOUT_MS") || DEFAULT_COOKIE_TIMEOUT_MS),
+    password: env("REDDIT_PASSWORD"),
+    ua: env("REDDIT_USER_AGENT"),
+    safety: safetyConfig(),
     token: "",
   };
 }
@@ -101,103 +97,43 @@ function hasOAuthCreds(c) {
 }
 
 async function login(c) {
+  if (!c.approved) {
+    throw new Error(
+      "Reddit API approval is required. Keep REDDIT_API_APPROVED unset until " +
+      "Reddit explicitly approves this integration."
+    );
+  }
   if (!c.clientId || !c.clientSecret || !c.username || !c.password) {
     throw new Error("Missing OAuth credentials. Need REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD.");
   }
+  if (!c.ua || c.ua.length < 20 || !/slash-reddit/i.test(c.ua) || !c.ua.includes(c.username)) {
+    throw new Error(
+      "REDDIT_USER_AGENT must uniquely identify slash-reddit and include REDDIT_USERNAME."
+    );
+  }
+  const key = tokenKey(c.clientId, c.username);
+  const cached = await getCachedToken(c.safety, key);
+  if (cached) return { kind: "oauth", token: cached, ua: c.ua, safety: c.safety };
+  await reserveRequest(c.safety);
   const basic = Buffer.from(`${c.clientId}:${c.clientSecret}`).toString("base64");
   const res = await fetch("https://www.reddit.com/api/v1/access_token", {
     method: "POST",
     headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded", "user-agent": c.ua },
     body: new URLSearchParams({ grant_type: "password", username: c.username, password: c.password }),
   });
+  await observeResponse(c.safety, res);
   const j = await res.json().catch(() => ({}));
   if (!res.ok || !j.access_token) throw new Error(`login failed (${res.status}): ${j.error || j.message || "check creds / 2FA"}`);
   c.token = j.access_token;
-  return { kind: "oauth", token: c.token, ua: c.ua };
-}
-
-function cookieHeaderFromSession(value) {
-  return value ? `reddit_session=${value}` : "";
-}
-
-function normalizeSource(source) {
-  if (["safari", "chrome", "edge", "firefox"].includes(source)) return source;
-  return "";
-}
-
-function sources(flagsValue) {
-  const requested = Array.isArray(flagsValue) ? flagsValue : flagsValue ? [flagsValue] : [];
-  const normalized = requested.map(normalizeSource).filter(Boolean);
-  return normalized.length ? normalized : ["safari", "chrome", "edge", "firefox"];
-}
-
-function labelForSource(source, profile) {
-  if (source === "safari") return "Safari";
-  if (source === "chrome") return profile ? `Chrome profile "${profile}"` : "Chrome default profile";
-  if (source === "edge") return profile ? `Edge profile "${profile}"` : "Edge default profile";
-  return profile ? `Firefox profile "${profile}"` : "Firefox default profile";
-}
-
-function pickCookies(cookies) {
-  const byName = new Map();
-  for (const cookie of cookies) {
-    if (!cookie?.name || typeof cookie.value !== "string" || !cookie.value) continue;
-    if (!REDDIT_COOKIE_NAMES.includes(cookie.name)) continue;
-    byName.set(cookie.name, cookie.value);
-  }
-  if (!byName.has("reddit_session")) return "";
-  return [...byName.entries()].map(([name, value]) => `${name}=${value}`).join("; ");
-}
-
-async function resolveCookieAuth(c) {
-  if (c.cookie || c.redditSession) {
-    return {
-      kind: "cookie",
-      cookieHeader: c.cookie || cookieHeaderFromSession(c.redditSession),
-      ua: c.ua,
-      source: c.cookie ? "Cookie header" : "reddit_session",
-      modhash: "",
-    };
-  }
-
-  const warnings = [];
-  for (const source of sources(c.cookieSource)) {
-    const profile = source === "firefox" ? c.firefoxProfile : source === "edge" ? c.edgeProfile : c.chromeProfile;
-    const { cookies, warnings: providerWarnings } = await getCookies({
-      url: REDDIT_URL,
-      origins: REDDIT_ORIGINS,
-      names: [...REDDIT_COOKIE_NAMES],
-      browsers: [source],
-      mode: "merge",
-      chromeProfile: source === "chrome" ? c.chromeProfile : undefined,
-      edgeProfile: source === "edge" ? c.edgeProfile : undefined,
-      firefoxProfile: source === "firefox" ? c.firefoxProfile : undefined,
-      timeoutMs: Number.isFinite(c.cookieTimeoutMs) && c.cookieTimeoutMs > 0 ? c.cookieTimeoutMs : DEFAULT_COOKIE_TIMEOUT_MS,
-    });
-    warnings.push(...providerWarnings);
-    const cookieHeader = pickCookies(cookies);
-    if (cookieHeader) {
-      return { kind: "cookie", cookieHeader, ua: c.ua, source: labelForSource(source, profile), modhash: "" };
-    }
-  }
-
-  throw new Error([
-    "Missing Reddit auth.",
-    "Login to reddit.com in Safari/Chrome/Edge/Firefox, or set REDDIT_COOKIE_HEADER / REDDIT_SESSION.",
-    "OAuth is still supported with REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD.",
-    ...warnings.slice(0, 3),
-  ].join(" "));
+  await setCachedToken(c.safety, key, c.token, j.expires_in);
+  return { kind: "oauth", token: c.token, ua: c.ua, safety: c.safety };
 }
 
 async function resolveAuth(c) {
-  if (hasOAuthCreds(c)) return login(c);
-  if (!c.allowCookieAuth) {
-    throw new Error(
-      "Browser-cookie Reddit auth is disabled by default. Configure approved OAuth " +
-      "credentials, or pass --allow-cookie-auth for one explicit manual command."
-    );
+  if (!hasOAuthCreds(c)) {
+    throw new Error("Approved OAuth is required; browser-cookie auth is not supported.");
   }
-  return resolveCookieAuth(c);
+  return login(c);
 }
 
 async function oauth(auth, method, path, form) {
@@ -206,55 +142,17 @@ async function oauth(auth, method, path, form) {
     init.headers["content-type"] = "application/x-www-form-urlencoded";
     init.body = new URLSearchParams(form);
   }
+  await reserveRequest(auth.safety);
   const res = await fetch(`https://oauth.reddit.com${path}`, init);
+  await observeResponse(auth.safety, res);
   const text = await res.text();
   let j; try { j = JSON.parse(text); } catch { j = undefined; }
   if (!res.ok) throw new Error(`${res.status}: ${(j && (j.message || j.error)) || text.slice(0, 200)}`);
   return j ?? {};
-}
-
-function cookiePath(path) {
-  if (path === "/api/v1/me") return "/api/me.json";
-  if (path.startsWith("/api/info?")) return `/api/info.json?${path.split("?")[1]}`;
-  return path;
-}
-
-async function cookieApi(auth, method, path, form) {
-  const url = `https://www.reddit.com${cookiePath(path)}`;
-  const headers = {
-    accept: "application/json",
-    cookie: auth.cookieHeader,
-    "user-agent": auth.ua,
-    referer: "https://www.reddit.com/",
-    origin: "https://www.reddit.com",
-  };
-  let body;
-  if (form) {
-    const payload = { ...form };
-    if (method !== "GET" && !payload.uh) {
-      const modhash = await cookieModhash(auth);
-      if (modhash) payload.uh = modhash;
-    }
-    headers["content-type"] = "application/x-www-form-urlencoded";
-    body = new URLSearchParams(payload);
-  }
-  const res = await fetch(url, { method, headers, body });
-  const text = await res.text();
-  let j; try { j = JSON.parse(text); } catch { j = undefined; }
-  if (!res.ok) throw new Error(`${res.status}: ${(j && (j.message || j.error)) || text.slice(0, 200)}`);
-  return j ?? {};
-}
-
-async function cookieModhash(auth) {
-  if (auth.modhash) return auth.modhash;
-  const me = await cookieApi({ ...auth, modhash: "skip" }, "GET", "/api/v1/me");
-  auth.modhash = me?.data?.modhash || me?.modhash || "";
-  return auth.modhash;
 }
 
 async function redditApi(auth, method, path, form) {
-  if (auth.kind === "oauth") return oauth(auth, method, path, form);
-  return cookieApi(auth, method, path, form);
+  return oauth(auth, method, path, form);
 }
 
 async function redditSearch(auth, { query, subreddit = "", count = 25, sort = "new", time = "week" }) {
@@ -267,23 +165,19 @@ async function redditSearch(auth, { query, subreddit = "", count = 25, sort = "n
   });
   const sr = subreddit ? `/r/${encodeURIComponent(subreddit.replace(/^r\//, ""))}` : "";
   const path = `${sr}/search`;
-  const url = auth.kind === "oauth"
-    ? `https://oauth.reddit.com${path}?${params}`
-    : `https://www.reddit.com${path}.json?${params}`;
-  const headers = auth.kind === "oauth"
-    ? { authorization: `Bearer ${auth.token}`, "user-agent": auth.ua }
-    : {
-        accept: "application/json",
-        cookie: auth.cookieHeader,
-        "user-agent": auth.ua,
-        referer: "https://www.reddit.com/",
-      };
-  const res = await fetch(url, { headers });
+  const cacheKey = JSON.stringify({ query, subreddit, count, sort, time });
+  const cached = await getCachedSearch(auth.safety, cacheKey);
+  if (cached) return { items: cached, cached: true };
+  await reserveRequest(auth.safety);
+  const res = await fetch(`https://oauth.reddit.com${path}?${params}`, {
+    headers: { authorization: `Bearer ${auth.token}`, "user-agent": auth.ua },
+  });
+  await observeResponse(auth.safety, res);
   const text = await res.text();
   let j; try { j = JSON.parse(text); } catch { j = undefined; }
   if (!res.ok) throw new Error(`${res.status}: ${(j && (j.message || j.error)) || text.slice(0, 200)}`);
   const children = j?.data?.children || [];
-  return children.map((child) => {
+  const items = children.map((child) => {
     const d = child?.data || {};
     const permalink = d.permalink ? `https://www.reddit.com${d.permalink}` : "";
     return {
@@ -300,6 +194,8 @@ async function redditSearch(auth, { query, subreddit = "", count = 25, sort = "n
       permalink,
     };
   }).filter((item) => item.id);
+  await setCachedSearch(auth.safety, cacheKey, items);
+  return { items, cached: false };
 }
 
 function accountName(me) {
@@ -337,10 +233,22 @@ function done(parsed, obj) {
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const cmd = parsed._[0];
+  if (parsed.flags.version) { console.log(packageJson.version); process.exit(0); }
   if (!cmd || cmd === "help" || parsed.flags.help) { console.log(HELP); process.exit(0); }
   const c = cfg(parsed.flags);
 
   try {
+    if (cmd === "safety") {
+      const status = await safetySnapshot(c.safety);
+      return done(parsed, {
+        success: true,
+        message: status.blockedUntil
+          ? `circuit open until ${status.blockedUntil}`
+          : `${status.requests}/${status.dailyLimit} requests used today`,
+        ...status,
+      });
+    }
+
     if (cmd === "whoami" || cmd === "check") {
       const auth = await resolveAuth(c);
       const me = await redditApi(auth, "GET", "/api/v1/me");
@@ -354,6 +262,9 @@ async function main() {
       if (!target) throw new Error("usage: slash-reddit comment <post-or-comment> <text>");
       const text = await readBody(parsed, 2);
       if (!text) throw new Error("empty body (pass <text> or --file)");
+      if (!parsed.flags.confirm) {
+        throw new Error("Refusing Reddit write without explicit --confirm.");
+      }
       const auth = await resolveAuth(c);
       const thing = resolveThing(target);
       const r = await redditApi(auth, "POST", "/api/comment", { thing_id: thing, text, api_type: "json" });
@@ -368,10 +279,13 @@ async function main() {
       const sub = parsed._[1];
       const title = parsed.flags.title;
       if (!sub || !title) throw new Error("usage: slash-reddit submit <subreddit> --title <t> [--text <body> | --url <link>]");
-      const auth = await resolveAuth(c);
       const form = { sr: sub.replace(/^r\//, ""), title, api_type: "json" };
       if (parsed.flags.url) { form.kind = "link"; form.url = parsed.flags.url; }
       else { form.kind = "self"; form.text = parsed.flags.text || (await readBody(parsed, 99)) || ""; }
+      if (!parsed.flags.confirm) {
+        throw new Error("Refusing Reddit write without explicit --confirm.");
+      }
+      const auth = await resolveAuth(c);
       const r = await redditApi(auth, "POST", "/api/submit", form);
       const errs = r?.json?.errors || [];
       if (errs.length) throw new Error(String(errs[0]));
@@ -383,14 +297,20 @@ async function main() {
       const query = parsed._.slice(1).join(" ").trim();
       if (!query) throw new Error("usage: slash-reddit search <query> [--subreddit r] [--count n]");
       const auth = await resolveAuth(c);
-      const items = await redditSearch(auth, {
+      const { items, cached } = await redditSearch(auth, {
         query,
         subreddit: parsed.flags.subreddit || parsed.flags.sr || "",
         count: parsed.flags.count || parsed.flags.limit || 25,
         sort: parsed.flags.sort || "new",
         time: parsed.flags.time || parsed.flags.t || "week",
       });
-      return done(parsed, { success: true, message: `${items.length} results`, items, total: items.length });
+      return done(parsed, {
+        success: true,
+        message: `${items.length} results${cached ? " (cached)" : ""}`,
+        items,
+        total: items.length,
+        cached,
+      });
     }
 
     if (cmd === "read") {
