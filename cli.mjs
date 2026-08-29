@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // slash-reddit — Edi's local Reddit CLI. Comment / reply / submit / read.
-// Uses browser cookies by default; still supports Reddit script-app OAuth.
+// Uses Reddit script-app OAuth by default. Browser cookies require an explicit
+// interactive opt-in and must never be used by schedulers or bridge services.
 
 import { getCookies } from "sweet-cookie-local";
 
@@ -24,8 +25,8 @@ Usage:
 post id. Comment URLs reply to that comment; post URLs comment on the post.
 
 Auth:
-  Default: browser cookies from reddit.com (Safari, Chrome, Edge, Firefox)
-  Fallback: Reddit "script" app with REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD
+  Default: Reddit "script" app with REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD
+  Manual only: browser cookies with --allow-cookie-auth
 
 Options:
   --file <path>             Read body text from a file
@@ -42,6 +43,7 @@ Options:
   --chrome-profile <name>   Chrome profile name/path
   --edge-profile <name>     Edge profile name/path
   --firefox-profile <name>  Firefox profile name/path
+  --allow-cookie-auth       Explicitly allow one manual browser-cookie command
   --json                    Machine-readable JSON output
 
 Examples:
@@ -56,7 +58,9 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const key = a.slice(2);
-      if (key === "json" || key === "help") out.flags[key] = true;
+      if (key === "json" || key === "help" || key === "allow-cookie-auth") {
+        out.flags[key] = true;
+      }
       else if (key === "cookie-source") {
         const value = argv[++i];
         if (!out.flags[key]) out.flags[key] = [];
@@ -86,6 +90,7 @@ function cfg(flags) {
     chromeProfile: flags["chrome-profile"] || env("REDDIT_CHROME_PROFILE"),
     edgeProfile: flags["edge-profile"] || env("REDDIT_EDGE_PROFILE"),
     firefoxProfile: flags["firefox-profile"] || env("REDDIT_FIREFOX_PROFILE"),
+    allowCookieAuth: flags["allow-cookie-auth"] === true,
     cookieTimeoutMs: Number(flags["cookie-timeout-ms"] || env("REDDIT_COOKIE_TIMEOUT_MS") || DEFAULT_COOKIE_TIMEOUT_MS),
     token: "",
   };
@@ -186,6 +191,12 @@ async function resolveCookieAuth(c) {
 
 async function resolveAuth(c) {
   if (hasOAuthCreds(c)) return login(c);
+  if (!c.allowCookieAuth) {
+    throw new Error(
+      "Browser-cookie Reddit auth is disabled by default. Configure approved OAuth " +
+      "credentials, or pass --allow-cookie-auth for one explicit manual command."
+    );
+  }
   return resolveCookieAuth(c);
 }
 

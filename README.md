@@ -4,8 +4,9 @@ Local Reddit CLI for commenting, replying, submitting, and reading from the
 command line — a sibling of [`slash-x`](https://github.com/edihasaj/slash-x) and
 [`slash-linkedin`](https://github.com/edihasaj/slash-linkedin).
 
-Uses reddit.com browser cookies by default, with Reddit's official OAuth API via
-a "script" app still supported as a fallback.
+Uses Reddit's official OAuth API via a "script" app by default. Browser-cookie
+access is fail-closed so schedulers and bridge services cannot automate a
+personal browser session.
 
 ## Install
 ```bash
@@ -15,31 +16,22 @@ npm link        # exposes `slash-reddit` and `sr` on PATH
 ```
 
 ## Auth
-Default auth reads your existing reddit.com browser login from Safari, Chrome,
-Edge, or Firefox:
+Configure an approved Reddit script app for normal CLI use:
 ```bash
+export REDDIT_CLIENT_ID=...
+export REDDIT_CLIENT_SECRET=...
+export REDDIT_USERNAME=...
+export REDDIT_PASSWORD=...
 slash-reddit check
-slash-reddit whoami
 ```
 
-For launch agents or bridge services, pass a cookie explicitly instead of app
-credentials:
+Browser cookies are manual-only and require explicit opt-in on every command.
+Never pass this flag from a scheduler or bridge service:
 ```bash
-export REDDIT_COOKIE_HEADER='reddit_session=...; token_v2=...'
-# or only:
-export REDDIT_SESSION=...
+slash-reddit check --allow-cookie-auth --cookie-source chrome
 ```
 
-Useful cookie options:
-```bash
-slash-reddit check --cookie-source chrome
-slash-reddit check --cookie-source safari --cookie-source firefox
-slash-reddit check --chrome-profile "Default"
-slash-reddit check --edge-profile "Default"
-slash-reddit check --firefox-profile default-release
-```
-
-OAuth fallback: create a free **script** app at
+Create the **script** app at
 <https://www.reddit.com/prefs/apps> (redirect URI `http://localhost`), then set:
 ```bash
 export REDDIT_CLIENT_ID=...        # shown under the app name
@@ -67,8 +59,9 @@ slash-reddit search "looking for a crm" --subreddit SaaS --count 10 --json
 slash-reddit search "agent runtime" --count 25 --json
 ```
 
-Search uses the same browser-cookie or OAuth auth as posting and returns fresh
-Reddit listing items as JSON for local tools such as slash-bridge.
+Search requires OAuth. Browser-cookie searches are intentionally unavailable to
+local tools such as slash-bridge unless a person explicitly opts in for one
+manual invocation.
 
 ## Submit a post
 ```bash

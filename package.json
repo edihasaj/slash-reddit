@@ -7,6 +7,9 @@
     "slash-reddit": "cli.mjs",
     "sr": "cli.mjs"
   },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "engines": { "node": ">=22" },
   "dependencies": {
     "sweet-cookie-local": "file:../slash-x/vendor/sweet-cookie"
