@@ -68,7 +68,7 @@ test("help and version are available without configuration", () => {
   assert.equal(help.status, 0);
   assert.match(help.stdout, /approved OAuth only/i);
   assert.equal(version.status, 0);
-  assert.equal(version.stdout.trim(), "0.3.0");
+  assert.equal(version.stdout.trim(), "0.3.1");
 });
 
 test("OAuth credentials cannot contact Reddit without explicit API approval", () => {

@@ -72,7 +72,7 @@ function createdUtc(result) {
   for (const value of [result.page_age, result.age]) {
     if (!value) continue;
     const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+    if (Number.isFinite(parsed)) return Math.floor(parsed / 1_000);
   }
   return null;
 }

@@ -47,6 +47,17 @@ test("normalizes only Reddit threads and comments", () => {
   assert.equal(items[1].fullname, "t1_comment1");
 });
 
+test("normalizes indexed dates to epoch seconds", () => {
+  const [item] = normalizeBraveResults([{
+    title: "Fresh thread",
+    description: "Any good CRM?",
+    url: "https://www.reddit.com/r/SaaS/comments/fresh1/fresh_thread/",
+    page_age: "2026-08-30T10:00:00.000Z",
+  }]);
+
+  assert.equal(item.created_utc, 1788084000);
+});
+
 test("search requires Brave credentials before network access", async () => {
   let calls = 0;
   await assert.rejects(
