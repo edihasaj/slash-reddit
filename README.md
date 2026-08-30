@@ -28,7 +28,11 @@ slash-reddit search "Cotypist alternative" --subreddit macapps --time month
 The default 30-search daily budget is approximately 900 searches/month, fitting
 inside Brave's current $5 monthly credit at $5 per 1,000 searches. Brave result
 storage requires explicit plan rights, so persistent result caching is disabled
-unless `BRAVE_SEARCH_STORAGE_APPROVED=1` is set.
+unless `BRAVE_SEARCH_STORAGE_APPROVED=1` is set. Each request enables Brave's
+extra snippets and merges the distinct excerpts into one bounded result body,
+giving the downstream relevance judge more context without another API call.
+If the active Brave plan rejects that option, search retries with the standard
+snippet contract inside the same local budget slot.
 
 ## Account OAuth
 Reddit requires explicit API approval under its
@@ -41,7 +45,7 @@ export REDDIT_CLIENT_ID=...
 export REDDIT_CLIENT_SECRET=...
 export REDDIT_USERNAME=...
 export REDDIT_PASSWORD=...
-export REDDIT_USER_AGENT='macos:com.edihasaj.slash-reddit:v0.3.1 (by /u/yourname)'
+export REDDIT_USER_AGENT='macos:com.edihasaj.slash-reddit:v0.3.2 (by /u/yourname)'
 slash-reddit check
 ```
 
@@ -87,7 +91,10 @@ slash-reddit search "agent runtime" --count 25 --json
 ```
 
 Search uses Brave's public index and returns Reddit URLs/snippets in the existing
-machine-readable contract. It does not log into or send requests to Reddit.
+machine-readable contract. Search rows label `body_provenance=brave_snippets`
+and include `body_chars` so downstream quality reports can distinguish enriched
+search excerpts from hydrated Reddit/archive bodies. It does not log into or
+send requests to Reddit.
 
 ## Submit a post
 ```bash

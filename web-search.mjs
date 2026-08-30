@@ -49,6 +49,23 @@ function cleanText(value) {
     .trim();
 }
 
+function resultBody(result) {
+  const snippets = [
+    result.description,
+    ...(Array.isArray(result.extra_snippets) ? result.extra_snippets : []),
+  ];
+  const unique = [];
+  const seen = new Set();
+  for (const value of snippets) {
+    const snippet = cleanText(value);
+    const key = snippet.toLocaleLowerCase();
+    if (!snippet || seen.has(key)) continue;
+    unique.push(snippet);
+    seen.add(key);
+  }
+  return unique.join(" ").slice(0, 2_000).trim();
+}
+
 function redditIdentity(value) {
   try {
     const url = new URL(value);
@@ -88,7 +105,8 @@ export function normalizeBraveResults(results) {
       fullname: `${identity.commentId ? "t1" : "t3"}_${sourceId}`,
       subreddit: identity.subreddit,
       title: cleanText(result.title),
-      body: cleanText(result.description),
+      body: resultBody(result),
+      body_provenance: "brave_snippets",
       author: "",
       score: 0,
       num_comments: 0,
@@ -96,6 +114,7 @@ export function normalizeBraveResults(results) {
       url: identity.permalink,
       permalink: identity.permalink,
     };
+    item.body_chars = item.body.length;
     if (!items.has(identity.permalink)) items.set(identity.permalink, item);
   }
   return [...items.values()];
@@ -136,12 +155,19 @@ export async function publicRedditSearch(
   url.searchParams.set("count", String(limitedCount));
   url.searchParams.set("freshness", freshness(time));
   url.searchParams.set("search_lang", "en");
-  const response = await fetchImpl(url, {
+  url.searchParams.set("extra_snippets", "true");
+  const requestOptions = {
     headers: {
       accept: "application/json",
       "x-subscription-token": apiKey,
     },
-  });
+  };
+  let response = await fetchImpl(url, requestOptions);
+  if (response.status === 422 && url.searchParams.has("extra_snippets")) {
+    url.searchParams.delete("extra_snippets");
+    await new Promise((resolve) => setTimeout(resolve, config.minIntervalMs));
+    response = await fetchImpl(url, requestOptions);
+  }
   if (!response.ok) {
     const body = await response.text();
     const blockMs = response.status === 429

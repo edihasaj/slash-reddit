@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
-import { normalizeBraveResults, publicRedditSearch } from "../web-search.mjs";
+import {
+  normalizeBraveResults,
+  publicRedditSearch,
+  webSearchSnapshot,
+} from "../web-search.mjs";
 
 const TEMP_DIR = mkdtempSync(join(tmpdir(), "slash-reddit-web-test-"));
 after(() => rmSync(TEMP_DIR, { recursive: true, force: true }));
@@ -47,6 +51,27 @@ test("normalizes only Reddit threads and comments", () => {
   assert.equal(items[1].fullname, "t1_comment1");
 });
 
+test("combines distinct extra snippets for richer result context", () => {
+  const [item] = normalizeBraveResults([{
+    title: "Need a local autocomplete app",
+    description: "The cloud option is too slow.",
+    extra_snippets: [
+      "I need this to work across Mac apps.",
+      "The cloud option is too slow.",
+      "Typed text cannot leave my device &amp; must stay private.",
+    ],
+    url: "https://www.reddit.com/r/macapps/comments/context1/thread/",
+  }]);
+
+  assert.equal(
+    item.body,
+    "The cloud option is too slow. I need this to work across Mac apps. " +
+      "Typed text cannot leave my device & must stay private.",
+  );
+  assert.equal(item.body_provenance, "brave_snippets");
+  assert.equal(item.body_chars, item.body.length);
+});
+
 test("normalizes indexed dates to epoch seconds", () => {
   const [item] = normalizeBraveResults([{
     title: "Fresh thread",
@@ -72,8 +97,9 @@ test("search requires Brave credentials before network access", async () => {
 
 test("default search does not persist results without storage permission", async () => {
   let calls = 0;
-  const fetchImpl = async () => {
+  const fetchImpl = async (url) => {
     calls += 1;
+    assert.equal(new URL(url).searchParams.get("extra_snippets"), "true");
     return response({ web: { results: [] } });
   };
   const options = { env: env("no-storage"), fetchImpl };
@@ -82,6 +108,34 @@ test("default search does not persist results without storage permission", async
   await publicRedditSearch({ query: "crm" }, options);
 
   assert.equal(calls, 2);
+});
+
+test("unsupported extra snippets fall back without consuming another local slot", async () => {
+  const calls = [];
+  const fallbackEnv = env("extra-snippets-fallback");
+  const result = await publicRedditSearch(
+    { query: "crm" },
+    {
+      env: fallbackEnv,
+      fetchImpl: async (url) => {
+        calls.push(new URL(url).searchParams.get("extra_snippets"));
+        if (calls.length === 1) return response({ error: "unsupported" }, 422);
+        return response({
+          web: {
+            results: [{
+              title: "Need a CRM",
+              description: "Need shared notes",
+              url: "https://www.reddit.com/r/SaaS/comments/fallback/thread/",
+            }],
+          },
+        });
+      },
+    },
+  );
+
+  assert.deepEqual(calls, ["true", null]);
+  assert.equal(result.items.length, 1);
+  assert.equal((await webSearchSnapshot(fallbackEnv)).requests, 1);
 });
 
 test("Brave 429 opens the shared web-search circuit", async () => {
