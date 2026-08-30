@@ -2,17 +2,16 @@
 // slash-reddit — Edi's approved-OAuth Reddit CLI.
 
 import {
-  getCachedSearch,
   getCachedToken,
   observeResponse,
   reserveRequest,
   safetyConfig,
   safetySnapshot,
-  setCachedSearch,
   setCachedToken,
   tokenKey,
 } from "./safety.mjs";
 import packageJson from "./package.json" with { type: "json" };
+import { publicRedditSearch, webSearchSnapshot } from "./web-search.mjs";
 
 const HELP = `slash-reddit — comment on and post to Reddit from the command line
 
@@ -20,7 +19,7 @@ Usage:
   slash-reddit comment <target> <text>    Comment on a post or reply to a comment
   slash-reddit comment <target> --file f  Read the body from a file
   slash-reddit submit <subreddit> --title <t> [--text <body> | --url <link>]
-  slash-reddit search <query> [--subreddit r] [--count n]
+  slash-reddit search <query> [--subreddit r] [--count n]  Public Brave index
   slash-reddit read <target>              Show a post (title + body)
   slash-reddit whoami                     Show the logged-in account
   slash-reddit check                      Verify credentials / login
@@ -30,7 +29,8 @@ Usage:
 post id. Comment URLs reply to that comment; post URLs comment on the post.
 
 Auth:
-  Approved OAuth only. Requires REDDIT_API_APPROVED=1 plus
+  Search: BRAVE_API_KEY; never contacts Reddit.
+  Account actions: approved OAuth only. Requires REDDIT_API_APPROVED=1 plus
   REDDIT_CLIENT_ID/SECRET/USERNAME/PASSWORD and REDDIT_USER_AGENT.
 
 Options:
@@ -41,7 +41,7 @@ Options:
   --count <n>               Result count (search)
   --subreddit <name>        Restrict search to subreddit
   --sort <new|relevance>    Search sort (default: new)
-  --time <day|week|month>   Search time window (default: week)
+  --time <day|week|month|year>  Search time window (default: week)
   --confirm                 Required for every comment or submission
   -h, --help                Show help
   --version                 Print version
@@ -155,49 +155,6 @@ async function redditApi(auth, method, path, form) {
   return oauth(auth, method, path, form);
 }
 
-async function redditSearch(auth, { query, subreddit = "", count = 25, sort = "new", time = "week" }) {
-  const params = new URLSearchParams({
-    q: query,
-    sort,
-    t: time,
-    limit: String(Math.min(Math.max(Number(count) || 25, 1), 100)),
-    restrict_sr: subreddit ? "1" : "0",
-  });
-  const sr = subreddit ? `/r/${encodeURIComponent(subreddit.replace(/^r\//, ""))}` : "";
-  const path = `${sr}/search`;
-  const cacheKey = JSON.stringify({ query, subreddit, count, sort, time });
-  const cached = await getCachedSearch(auth.safety, cacheKey);
-  if (cached) return { items: cached, cached: true };
-  await reserveRequest(auth.safety);
-  const res = await fetch(`https://oauth.reddit.com${path}?${params}`, {
-    headers: { authorization: `Bearer ${auth.token}`, "user-agent": auth.ua },
-  });
-  await observeResponse(auth.safety, res);
-  const text = await res.text();
-  let j; try { j = JSON.parse(text); } catch { j = undefined; }
-  if (!res.ok) throw new Error(`${res.status}: ${(j && (j.message || j.error)) || text.slice(0, 200)}`);
-  const children = j?.data?.children || [];
-  const items = children.map((child) => {
-    const d = child?.data || {};
-    const permalink = d.permalink ? `https://www.reddit.com${d.permalink}` : "";
-    return {
-      id: d.id || "",
-      fullname: d.name || (d.id ? `t3_${d.id}` : ""),
-      subreddit: d.subreddit || subreddit || "",
-      title: d.title || "",
-      body: d.selftext || "",
-      author: d.author || "",
-      score: d.score || 0,
-      num_comments: d.num_comments || 0,
-      created_utc: d.created_utc || null,
-      url: d.url_overridden_by_dest || d.url || permalink,
-      permalink,
-    };
-  }).filter((item) => item.id);
-  await setCachedSearch(auth.safety, cacheKey, items);
-  return { items, cached: false };
-}
-
 function accountName(me) {
   return me?.name || me?.data?.name || me?.subreddit?.display_name || "";
 }
@@ -239,13 +196,14 @@ async function main() {
 
   try {
     if (cmd === "safety") {
-      const status = await safetySnapshot(c.safety);
+      const account = await safetySnapshot(c.safety);
+      const search = await webSearchSnapshot();
       return done(parsed, {
         success: true,
-        message: status.blockedUntil
-          ? `circuit open until ${status.blockedUntil}`
-          : `${status.requests}/${status.dailyLimit} requests used today`,
-        ...status,
+        message: `search ${search.requests}/${search.dailyLimit}; ` +
+          `account ${account.requests}/${account.dailyLimit}`,
+        search,
+        account,
       });
     }
 
@@ -296,12 +254,10 @@ async function main() {
     if (cmd === "search") {
       const query = parsed._.slice(1).join(" ").trim();
       if (!query) throw new Error("usage: slash-reddit search <query> [--subreddit r] [--count n]");
-      const auth = await resolveAuth(c);
-      const { items, cached } = await redditSearch(auth, {
+      const { items, cached, via } = await publicRedditSearch({
         query,
         subreddit: parsed.flags.subreddit || parsed.flags.sr || "",
         count: parsed.flags.count || parsed.flags.limit || 25,
-        sort: parsed.flags.sort || "new",
         time: parsed.flags.time || parsed.flags.t || "week",
       });
       return done(parsed, {
@@ -310,6 +266,7 @@ async function main() {
         items,
         total: items.length,
         cached,
+        via,
       });
     }
 

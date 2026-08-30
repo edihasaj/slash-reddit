@@ -159,6 +159,10 @@ export async function observeResponse(config, response, now = Date.now()) {
     reason = "Reddit rate limit exhausted";
   }
   if (!blockMs) return;
+  await blockRequests(config, reason, blockMs, now);
+}
+
+export async function blockRequests(config, reason, blockMs, now = Date.now()) {
   await withState(config, (state) => {
     state.blockedUntil = Math.max(Number(state.blockedUntil || 0), now + blockMs);
     state.blockedReason = reason;

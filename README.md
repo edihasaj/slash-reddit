@@ -4,8 +4,9 @@ Local Reddit CLI for commenting, replying, submitting, and reading from the
 command line — a sibling of [`slash-x`](https://github.com/edihasaj/slash-x) and
 [`slash-linkedin`](https://github.com/edihasaj/slash-linkedin).
 
-Uses Reddit's official OAuth API only. Browser cookies and legacy `.json`
-endpoints are unsupported.
+Searches public Reddit pages through Brave Search. Account actions use Reddit's
+official OAuth API only. Browser cookies and legacy `.json` endpoints are
+unsupported.
 
 ## Install
 ```bash
@@ -14,7 +15,22 @@ npm link        # exposes `slash-reddit` and `sr` on PATH
 # or run directly: node cli.mjs ...
 ```
 
-## Auth
+## Public search
+
+Search needs a [Brave Search API](https://brave.com/search/api/) key and never
+contacts Reddit:
+
+```bash
+export BRAVE_API_KEY=...
+slash-reddit search "Cotypist alternative" --subreddit macapps --time month
+```
+
+The default 30-search daily budget is approximately 900 searches/month, fitting
+inside Brave's current $5 monthly credit at $5 per 1,000 searches. Brave result
+storage requires explicit plan rights, so persistent result caching is disabled
+unless `BRAVE_SEARCH_STORAGE_APPROVED=1` is set.
+
+## Account OAuth
 Reddit requires explicit API approval under its
 [Responsible Builder Policy](https://support.reddithelp.com/hc/en-us/articles/42728983564564)
 and [Data API Terms](https://redditinc.com/policies/data-api-terms). After Reddit
@@ -36,17 +52,21 @@ accept credential flags.
 
 ## Safety controls
 
-- One cross-process quota: 200 Reddit requests/day by default.
-- At least five seconds between requests across all CLI processes.
-- Search results cached for 15 minutes.
+- Public search: 30 Brave requests/day and at least 1.1 seconds between calls.
+- Account actions: 200 Reddit OAuth requests/day and at least five seconds between calls.
+- Both quotas are shared across every CLI process.
+- Brave results are cached only when the active plan grants storage rights.
 - OAuth tokens cached in a mode-0600 state file to avoid repeated logins.
 - HTTP 401/403 opens a 24-hour circuit; HTTP 429 honors provider reset headers.
 - Every comment/submission requires `--confirm`.
 - `slash-reddit safety --json` inspects quota/circuit state without contacting Reddit.
 
 Overrides: `REDDIT_DAILY_REQUEST_LIMIT`, `REDDIT_MIN_REQUEST_INTERVAL_MS`,
-`REDDIT_SEARCH_CACHE_TTL_SECONDS`, `REDDIT_ENFORCEMENT_BLOCK_SECONDS`, and
-`REDDIT_STATE_PATH`. Never raise limits beyond Reddit's written approval.
+`REDDIT_ENFORCEMENT_BLOCK_SECONDS`, and `REDDIT_STATE_PATH` for account access;
+`BRAVE_REDDIT_DAILY_REQUEST_LIMIT`,
+`BRAVE_REDDIT_MIN_REQUEST_INTERVAL_MS`, `BRAVE_REDDIT_CACHE_TTL_SECONDS`,
+`BRAVE_REDDIT_BLOCK_SECONDS`, and `BRAVE_REDDIT_STATE_PATH` for search. Never
+raise limits beyond provider terms or the configured spending cap.
 
 ## Comment / reply
 ```bash
@@ -66,7 +86,8 @@ slash-reddit search "looking for a crm" --subreddit SaaS --count 10 --json
 slash-reddit search "agent runtime" --count 25 --json
 ```
 
-Search requires approved OAuth and uses only `oauth.reddit.com`.
+Search uses Brave's public index and returns Reddit URLs/snippets in the existing
+machine-readable contract. It does not log into or send requests to Reddit.
 
 ## Submit a post
 ```bash
