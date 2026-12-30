@@ -8,6 +8,14 @@ Searches public Reddit pages through Brave Search. Account actions use Reddit's
 official OAuth API only. Browser cookies and legacy `.json` endpoints are
 unsupported.
 
+## Set up with your AI agent
+
+Point your AI agent at [agent-ready.md](https://raw.githubusercontent.com/edihasaj/slash-reddit/master/agent-ready.md):
+
+```text
+Set me up on slash-reddit: https://raw.githubusercontent.com/edihasaj/slash-reddit/master/agent-ready.md
+```
+
 ## Install
 ```bash
 cd ~/Projects/slash-reddit
